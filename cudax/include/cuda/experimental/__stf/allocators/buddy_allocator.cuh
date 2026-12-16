@@ -132,7 +132,27 @@ public:
       level++;
     }
 
-    free_lists_[level].emplace_back(index, prereqs);
+    // Split blocks share their dependencies, so merging buddies produces
+    // duplicates. Remove them here, without event_list::optimize: with CUDA
+    // graphs it can add nodes to the graph, and this runs without the graph lock.
+    if (block_prereqs.size() > 1)
+    {
+      ::std::vector<event> events(block_prereqs.begin(), block_prereqs.end());
+      ::std::sort(events.begin(), events.end(), [](const event& a, const event& b) {
+        return *a < *b;
+      });
+      auto new_end = ::std::unique(events.begin(), events.end(), [](const event& a, const event& b) {
+        return *a == *b;
+      });
+      events.erase(new_end, events.end());
+      block_prereqs.clear();
+      for (event& e : events)
+      {
+        block_prereqs.add(::cuda::experimental::stf::mv(e));
+      }
+    }
+
+    free_lists_[level].emplace_back(index, ::cuda::experimental::stf::mv(block_prereqs));
   }
 
   _CCCL_HOST_API void deinit(event_list& prereqs)
